@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>위치 기반 AR 캐릭터 활성화</title>
+    <!-- Tailwind CSS 로드 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        /* AR 캔버스가 전체 화면을 덮도록 설정 */
+        body { margin: 0; overflow: hidden; }
+        #ar-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+        }
+        /* 상태창은 AR 캔버스 위에 떠 있도록 설정 */
+        #status-container {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            z-index: 100; /* AR보다 위에 표시 */
+            pointer-events: none; /* 클릭 이벤트 무시 */
+            padding: 1rem;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white font-sans">
+
+    <!-- AR Scene (A-Frame + AR.js) -->
+    <div id="ar-container">
+        <a-scene 
+            embedded 
+            vr-mode-ui="enabled: false"
+            arjs='sourceType: webcam; videoTexture: true; debugUIEnabled: false; trackingMethod: best; patternRatio: 0.9;'
+            id="ar-scene">
+
+            <!-- AR 캐릭터 엔티티. 반경 안에 들어오면 visible="true"가 됩니다. -->
+            <a-entity
+                id="ar-character"
+                visible="false"
+                position="0 0 -5"
+                rotation="0 45 0"
+                scale="1 1 1">
+                
+                <!-- [수정 지점 2: 3D 모델 변경] 이 토러스-노트를 원하는 모델로 교체하세요. -->
+                <a-torus-knot 
+                    color="#FFD700" 
+                    radius="1" 
+                    radius-tubular="0.1"
+                    animation="property: rotation; to: 0 360 0; loop: true; dur: 5000; easing: linear;">
+                </a-torus-knot>
+                
+                <a-text 
+                    value="보물 발견! 💰" 
+                    width="6" 
+                    position="0 2.5 0" 
+                    align="center"
+                    color="#00FF00"
+                    rotation="0 0 0">
+                </a-text>
+
+            </a-entity>
+
+            <!-- 카메라 설정 -->
+            <a-camera></a-camera>
+        </a-scene>
+    </div>
+
+    <!-- UI/Status Overlay -->
+    <div id="status-container">
+        <div id="status" class="bg-blue-800 bg-opacity-90 p-4 rounded-xl shadow-2xl transition-all duration-500 ease-in-out">
+            <p class="text-sm text-gray-200">AR 로딩 중...</p>
+        </div>
+    </div>
+    
+    <!-- A-Frame 및 AR.js 라이브러리 로드 (안정적인 실행을 위해 body 끝으로 이동) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/aframe/1.5.0/aframe.min.js"></script>
+    <script src="https://raw.githack.com/AR-js-org/AR.js/master/aframe/build/aframe-ar.js"></script>
+
+    <script>
+        // === AR 위치 기반 로직 ===
+
+        // [수정 지점 1: 목표 GPS 위치 및 반경 설정]
+        
+        // 1. 목표 위치 설정 (예: 서울 경복궁 근처)
+        const targetLat = 37.5776; // 목표 위도
+        const targetLon = 126.9769; // 목표 경도
+        const activationRadiusMeters = 50; // 활성화 반경 (미터)
+
+        // DOM 로드 후 할당될 전역 변수들로 변경
+        let statusElement = null; 
+        let characterElement = null;
+        let watchId = null; 
+
+        /**
+         * Haversine 공식을 사용하여 두 위/경도 사이의 거리를 미터(m) 단위로 계산합니다.
+         */
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371000; // 지구의 반경 (미터)
+            const dLat = (lat2 - lat1) * (Math.PI / 180);
+            const dLon = (lon2 - lon1) * (Math.PI / 180);
+            const a =
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) *
+                Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c; // 거리 (미터)
+        }
+
+        /**
+         * 현재 위치가 목표 반경 내에 있는지 확인하고 AR 캐릭터의 가시성을 업데이트합니다.
+         */
+        function updateLocation(position) {
+            if (!characterElement || !statusElement) return; // 요소가 아직 초기화되지 않았다면 중단
+
+            const currentLat = position.coords.latitude;
+            const currentLon = position.coords.longitude;
+            const accuracy = position.coords.accuracy;
+
+            const distance = calculateDistance(
+                currentLat, 
+                currentLon, 
+                targetLat, 
+                targetLon
+            );
+            
+            const inRange = distance <= activationRadiusMeters;
+            
+            // AR 캐릭터 가시성 업데이트
+            characterElement.setAttribute('visible', inRange);
+
+            // 상태 UI 업데이트
+            let statusClass = inRange ? 'bg-green-700' : 'bg-blue-800';
+            let statusMessage = `
+                <p class="text-lg font-bold">거리: ${distance.toFixed(1)}m</p>
+                <p class="text-sm text-gray-200">정확도: ±${accuracy.toFixed(1)}m</p>
+                <p class="mt-2 text-xl font-extrabold text-yellow-300">
+                    ${inRange ? '🎉 캐릭터가 등장했습니다! 🎉' : `목표까지 ${(distance - activationRadiusMeters).toFixed(1)}m 남음`}
+                </p>
+                <p class="text-xs text-gray-300 mt-1">
+                    (목표 위치: 위도 ${targetLat}, 경도 ${targetLon})
+                </p>
+            `;
+            
+            statusElement.className = `bg-opacity-90 p-4 rounded-xl shadow-2xl transition-all duration-500 ease-in-out ${statusClass}`;
+            statusElement.innerHTML = statusMessage;
+        }
+
+        /**
+         * GPS 추적 시작
+         */
+        function startTracking() {
+            if (!statusElement || !characterElement) {
+                console.error("DOM 요소가 초기화되지 않아 GPS 추적을 시작할 수 없습니다.");
+                return;
+            }
+
+            try { // GPS 초기화 중 발생할 수 있는 치명적인 오류를 처리하기 위한 try-catch 추가
+                if ('geolocation' in navigator) {
+                    statusElement.innerHTML = '<p class="text-sm">GPS 위치 추적을 시작합니다...</p>';
+
+                    watchId = navigator.geolocation.watchPosition(
+                        updateLocation,
+                        (error) => {
+                            let errorMessage = 'GPS 오류가 발생했습니다: ';
+                            if (error.code === error.PERMISSION_DENIED) {
+                                errorMessage += '위치 정보 접근이 거부되었습니다. (브라우저 설정 확인)';
+                            } else if (error.code === error.POSITION_UNAVAILABLE) {
+                                errorMessage += '위치 정보를 사용할 수 없습니다.';
+                            } else if (error.code === error.TIMEOUT) {
+                                errorMessage += '위치 확인 요청 시간이 초과되었습니다.';
+                            } else {
+                                errorMessage += `알 수 없는 오류 (${error.code})`;
+                            }
+                            console.error(error);
+                            statusElement.className = 'bg-red-700 bg-opacity-90 p-4 rounded-xl shadow-2xl';
+                            statusElement.innerHTML = `<p class="font-bold">${errorMessage}</p><p class="text-sm mt-1">앱을 실행하려면 위치 권한이 필요합니다.</p>`;
+                        },
+                        {
+                            enableHighAccuracy: true,
+                            timeout: 5000,
+                            maximumAge: 0
+                        }
+                    );
+                } else {
+                    statusElement.className = 'bg-red-700 bg-opacity-90 p-4 rounded-xl shadow-2xl';
+                    statusElement.innerHTML = '<p class="font-bold">죄송합니다. 이 브라우저는 위치 정보를 지원하지 않습니다.</p>';
+                }
+            } catch (e) {
+                 console.error("Critical error during GPS initialization:", e);
+                 statusElement.className = 'bg-red-700 bg-opacity-90 p-4 rounded-xl shadow-2xl';
+                 statusElement.innerHTML = `<p class="font-bold">GPS 초기화 중 치명적인 오류 발생: ${e.message}</p>`;
+            }
+        }
+        
+        // 페이지 로드 후 GPS 추적 시작 (window.onload 대신 DOMContentLoaded 사용)
+        document.addEventListener('DOMContentLoaded', function() {
+            // DOM 요소가 완전히 로드된 후 할당합니다.
+            statusElement = document.getElementById('status');
+            characterElement = document.getElementById('ar-character');
+            const scene = document.getElementById('ar-scene');
+            
+            // A-Frame 씬 로드 후 추적 시작
+            scene.addEventListener('loaded', startTracking);
+            
+            // 씬 로드 이벤트가 발생하지 않거나 지연될 경우를 대비하여 1초 후에도 시작 시도
+            setTimeout(startTracking, 1000); 
+        });
+
+        // 앱 종료 시 GPS 추적 중지
+        window.onbeforeunload = function() {
+            if (watchId !== null) {
+                navigator.geolocation.clearWatch(watchId);
+            }
+        };
+
+    </script>
+</body>
+</html>
